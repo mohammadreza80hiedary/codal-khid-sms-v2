@@ -1,0 +1,17 @@
+{
+  "compilerOptions": {
+    "target": "ES2022",
+    "module": "NodeNext",
+    "moduleResolution": "NodeNext",
+    "outDir": "dist-server",
+    "rootDir": ".",
+    "rewriteRelativeImportExtensions": true,
+    "esModuleInterop": true,
+    "isolatedModules": true,
+    "skipLibCheck": true,
+    "noEmit": false,
+    "sourceMap": false
+  },
+  "include": ["server.ts", "server/**/*.ts"],
+  "exclude": ["node_modules", "dist", "dist-server", "src"]
+}

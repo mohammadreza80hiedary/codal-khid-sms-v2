@@ -1953,4 +1953,7 @@ async function startServer() {
   });
 }
 
-void startServer();
+startServer().catch((err) => {
+  console.error(err instanceof Error ? err.message : 'خطا در راه‌اندازی سرور');
+  process.exit(1);
+});
