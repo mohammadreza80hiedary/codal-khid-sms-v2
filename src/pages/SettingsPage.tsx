@@ -36,6 +36,29 @@ interface SmsPanelGroup {
   description: string | null;
 }
 
+interface AiRuntimeStatus {
+  provider: 'gemini' | 'openai_compatible';
+  provider_label_fa: string;
+  model_name: string;
+  base_url: string | null;
+  is_configured: boolean;
+  gemini_env_key_configured: boolean;
+  custom_env_key_configured: boolean;
+  custom_env_base_url: string | null;
+  custom_env_model: string | null;
+}
+
+interface AiTestResult {
+  ok: boolean;
+  provider?: string;
+  provider_label_fa?: string;
+  model_name?: string;
+  error_code?: string;
+  http_status?: number | null;
+  latency_ms?: number;
+  text: string;
+}
+
 interface CodalNetworkInfo {
   execution_environment: 'liara_cloud' | 'cloud_sandbox' | 'local_server';
   env_proxy_configured: boolean;
@@ -62,8 +85,22 @@ interface CodalDiagnosticResult {
   root_cause_hint_fa: string;
 }
 
+const AI_ERROR_CODE_LABELS_FA: Record<string, string> = {
+  auth_error: 'خطای احراز هویت (۴۰۱/۴۰۳)',
+  model_not_found: 'مدل یا مسیر یافت نشد (۴۰۴)',
+  rate_limit_or_quota: 'محدودیت سهمیه/درخواست (۴۲۹)',
+  geo_or_network_block: 'محدودیت جغرافیایی یا شبکه',
+  config_error: 'نقص پیکربندی',
+  bad_gateway_or_upstream: 'خطای درگاه سرویس‌دهنده (۵۰۲/۵۰۳)',
+  parse_error: 'خطای ساختار پاسخ',
+  unknown: 'خطای نامشخص',
+};
+
 export default function SettingsPage() {
   const [form, setForm] = useState<Record<string, string>>({
+    ai_provider: 'gemini',
+    ai_base_url: '',
+    ai_api_key: '',
     ai_model: 'gemini-helium',
     bale_bot_token: '',
     bale_channel_id: '',
@@ -78,7 +115,7 @@ export default function SettingsPage() {
     codal_proxy_url: '',
     codal_timeout_ms: '20000',
   });
-  const [aiServerKeyConfigured, setAiServerKeyConfigured] = useState(false);
+  const [aiStatus, setAiStatus] = useState<AiRuntimeStatus | null>(null);
   const [codalNetwork, setCodalNetwork] = useState<CodalNetworkInfo | null>(null);
   const [codalCache, setCodalCache] = useState({ bytes: 0, file_count: 0 });
   const [backups, setBackups] = useState<BackupEntry[]>([]);
@@ -94,7 +131,7 @@ export default function SettingsPage() {
   const [codalTestResult, setCodalTestResult] = useState<CodalDiagnosticResult | null>(null);
 
   const [aiTesting, setAiTesting] = useState(false);
-  const [aiTestResult, setAiTestResult] = useState<{ ok: boolean; text: string } | null>(null);
+  const [aiTestResult, setAiTestResult] = useState<AiTestResult | null>(null);
 
   const [baleTesting, setBaleTesting] = useState(false);
   const [baleTestResult, setBaleTestResult] = useState<{ ok: boolean; text: string } | null>(null);
@@ -105,12 +142,35 @@ export default function SettingsPage() {
 
   const [creatingBackup, setCreatingBackup] = useState<'sqlite' | 'zip' | null>(null);
 
+  const applySettingsPayload = (
+    settingsList: SettingItem[],
+    nextAiStatus?: AiRuntimeStatus,
+    nextCodalNetwork?: CodalNetworkInfo
+  ) => {
+    setForm((prev) => {
+      const next: Record<string, string> = { ...prev };
+      for (const s of settingsList) {
+        next[s.key] = s.value;
+      }
+      if (!next.ai_provider) {
+        next.ai_provider = nextAiStatus?.provider || 'gemini';
+      }
+      if (!next.ai_model && nextAiStatus?.model_name) {
+        next.ai_model = nextAiStatus.model_name;
+      }
+      return next;
+    });
+    if (nextAiStatus) setAiStatus(nextAiStatus);
+    if (nextCodalNetwork) setCodalNetwork(nextCodalNetwork);
+  };
+
   const loadAll = async () => {
     try {
       const [settingsRes, backupsRes, groupsRes] = await Promise.all([
         apiRequest<{
           settings: SettingItem[];
           ai_server_key_configured: boolean;
+          ai_status?: AiRuntimeStatus;
           codal_cache: { bytes: number; file_count: number };
           codal_network?: CodalNetworkInfo;
         }>('/settings'),
@@ -120,15 +180,7 @@ export default function SettingsPage() {
         apiRequest<SmsPanelGroup[]>('/settings/sms-panel-groups'),
       ]);
 
-      const next: Record<string, string> = { ...form };
-      for (const s of settingsRes.settings) {
-        next[s.key] = s.value;
-      }
-      setForm(next);
-      setAiServerKeyConfigured(settingsRes.ai_server_key_configured);
-      if (settingsRes.codal_network) {
-        setCodalNetwork(settingsRes.codal_network);
-      }
+      applySettingsPayload(settingsRes.settings, settingsRes.ai_status, settingsRes.codal_network);
       setCodalCache(backupsRes.codal_cache);
       setBackups(backupsRes.backups);
       setPanelGroups(groupsRes);
@@ -149,21 +201,15 @@ export default function SettingsPage() {
     setSaving(true);
     setFeedback(null);
     try {
-      const res = await apiRequest<{ settings: SettingItem[]; codal_network?: CodalNetworkInfo }>(
-        '/settings',
-        {
-          method: 'PUT',
-          body: { updates: form },
-        }
-      );
-      const next: Record<string, string> = { ...form };
-      for (const s of res.settings) {
-        next[s.key] = s.value;
-      }
-      setForm(next);
-      if (res.codal_network) {
-        setCodalNetwork(res.codal_network);
-      }
+      const res = await apiRequest<{
+        settings: SettingItem[];
+        ai_status?: AiRuntimeStatus;
+        codal_network?: CodalNetworkInfo;
+      }>('/settings', {
+        method: 'PUT',
+        body: { updates: form },
+      });
+      applySettingsPayload(res.settings, res.ai_status, res.codal_network);
       setFeedback({ ok: true, msg: 'تنظیمات با موفقیت در پایگاه داده ذخیره شد.' });
     } catch (err) {
       setFeedback({
@@ -205,20 +251,48 @@ export default function SettingsPage() {
     setAiTesting(true);
     setAiTestResult(null);
     try {
+      const activeProvider = form.ai_provider || 'gemini';
+      const payload: Record<string, string> = {
+        ai_provider: activeProvider,
+        ai_model: (form.ai_model || '').trim(),
+      };
+      if (activeProvider === 'openai_compatible') {
+        payload.ai_base_url = (form.ai_base_url || '').trim();
+        if (form.ai_api_key && !form.ai_api_key.includes('•')) {
+          payload.ai_api_key = form.ai_api_key.trim();
+        }
+      }
+
       const res = await apiRequest<{
         ok: boolean;
+        provider: string;
+        provider_label_fa: string;
         model_name: string;
+        error_code: string;
+        http_status: number | null;
         latency_ms: number;
         error_fa: string | null;
-      }>('/ai/test-connection', { method: 'POST' });
+      }>('/ai/test-connection', {
+        method: 'POST',
+        body: payload,
+      });
       setAiTestResult({
         ok: res.ok,
+        provider: res.provider,
+        provider_label_fa: res.provider_label_fa,
+        model_name: res.model_name,
+        error_code: res.error_code,
+        http_status: res.http_status,
+        latency_ms: res.latency_ms,
         text: res.ok
-          ? `اتصال موفق با مدل ${res.model_name} (زمان پاسخ: ${res.latency_ms} میلی‌ثانیه)`
+          ? `اتصال موفق با ${res.provider_label_fa} · مدل ${res.model_name} (زمان پاسخ: ${res.latency_ms} میلی‌ثانیه)`
           : res.error_fa || 'خطا در اتصال به هوش مصنوعی',
       });
     } catch (err) {
-      setAiTestResult({ ok: false, text: err instanceof Error ? err.message : 'خطا' });
+      setAiTestResult({
+        ok: false,
+        text: err instanceof Error ? err.message : 'خطا در تست اتصال هوش مصنوعی',
+      });
     } finally {
       setAiTesting(false);
     }
@@ -333,6 +407,8 @@ export default function SettingsPage() {
     }
   };
 
+  const activeAiProvider = form.ai_provider === 'openai_compatible' ? 'openai_compatible' : 'gemini';
+
   return (
     <div className="space-y-6">
       <div>
@@ -350,7 +426,7 @@ export default function SettingsPage() {
               : 'bg-red-50 border-red-200 text-red-700'
           }`}
         >
-          {feedback.ok ? <CheckCircle2 className="w-4 h-4" /> : <AlertCircle className="w-4 h-4" />}
+          {feedback.ok ? <CheckCircle2 className="w-4 h-4 shrink-0" /> : <AlertCircle className="w-4 h-4 shrink-0" />}
           <span>{feedback.msg}</span>
         </div>
       )}
@@ -475,53 +551,178 @@ export default function SettingsPage() {
           <div className="flex flex-wrap items-center justify-between gap-2 pb-3 border-b border-slate-100">
             <div className="flex items-center gap-2">
               <Sparkles className="w-4 h-4 text-[#0F2942]" />
-              <h2 className="text-sm font-bold text-slate-900">موتور خلاصه‌سازی هوش مصنوعی (Gemini)</h2>
+              <h2 className="text-sm font-bold text-slate-900">
+                موتور خلاصه‌سازی هوش مصنوعی (Gemini مستقیم / لیارا AI / OpenAI-Compatible)
+              </h2>
             </div>
-            <span
-              className={`text-xs font-semibold ${
-                aiServerKeyConfigured ? 'text-emerald-700' : 'text-amber-700'
-              }`}
-            >
-              {aiServerKeyConfigured
-                ? 'کلید سرور (GEMINI_API_KEY) متصل است'
-                : 'کلید GEMINI_API_KEY در تنظیمات Secrets سرور یافت نشد'}
-            </span>
+            {aiStatus && (
+              <span
+                className={`text-xs font-semibold ${
+                  aiStatus.is_configured ? 'text-emerald-700' : 'text-amber-700'
+                }`}
+              >
+                {aiStatus.is_configured
+                  ? `پیکربندی فعال: ${aiStatus.provider_label_fa}`
+                  : aiStatus.provider === 'gemini'
+                  ? 'کلید GEMINI_API_KEY در متغیرهای سرور یافت نشد'
+                  : 'تنظیمات سرویس‌دهنده اختصاصی کامل نیست'}
+              </span>
+            )}
           </div>
+
+          <p className="text-xs text-slate-600 leading-relaxed">
+            در حالت <strong>Google Gemini (مستقیم)</strong>، کلید صرفاً از متغیر محیطی{' '}
+            <span className="font-mono-num">GEMINI_API_KEY</span> روی سرور خوانده می‌شود. اگر روی سرورهای
+            داخل ایران (مانند لیارا) به دلیل محدودیت جغرافیایی گوگل از <strong>لیارا AI</strong> یا هر{' '}
+            <strong>Endpoint سازگار با OpenAI</strong> استفاده می‌کنید، ارائه‌دهنده را تغییر داده و نشانی{' '}
+            <span className="font-mono-num">Base URL</span>، کلید سرویس و نام دقیق مدل را وارد کنید (یا از
+            طریق متغیرهای <span className="font-mono-num">AI_PROVIDER</span>،{' '}
+            <span className="font-mono-num">AI_BASE_URL</span>،{' '}
+            <span className="font-mono-num">AI_API_KEY</span> و{' '}
+            <span className="font-mono-num">AI_MODEL</span> در کنسول سرور تنظیم نمایید).
+          </p>
 
           <div className="grid grid-cols-1 md:grid-cols-12 gap-4 items-end">
             <div className="md:col-span-6">
-              <label className="block text-xs font-medium text-slate-700 mb-1">مدل هوش مصنوعی</label>
+              <label className="block text-xs font-medium text-slate-700 mb-1">
+                ارائه‌دهنده هوش مصنوعی (AI Provider)
+              </label>
               <select
-                value={form.ai_model}
-                onChange={(e) => setForm({ ...form, ai_model: e.target.value })}
+                value={activeAiProvider}
+                onChange={(e) => {
+                  const nextProv = e.target.value;
+                  setForm((prev) => ({
+                    ...prev,
+                    ai_provider: nextProv,
+                    ai_model:
+                      nextProv === 'gemini' && !prev.ai_model
+                        ? 'gemini-helium'
+                        : prev.ai_model,
+                  }));
+                }}
                 className="w-full px-3 py-2 text-sm border border-slate-300 rounded-md bg-white"
               >
-                <option value="gemini-helium">gemini-helium (توصیه‌شده — سریع و دقیق)</option>
-                <option value="gemini-3.5-flash-lite">gemini-3.5-flash-lite (سبک و پرسرعت)</option>
-                <option value="gemini-2.5-flash">gemini-2.5-flash</option>
+                <option value="gemini">Google Gemini (مستقیم — از GEMINI_API_KEY سرور)</option>
+                <option value="openai_compatible">
+                  سرویس سازگار با OpenAI (لیارا AI / پروکسی / Base URL اختصاصی)
+                </option>
               </select>
             </div>
-            <div className="md:col-span-6 flex items-center gap-2">
-              <button
-                type="button"
-                disabled={aiTesting}
-                onClick={handleTestAi}
-                className="px-4 py-2 text-xs font-semibold text-[#0F2942] bg-slate-100 hover:bg-slate-200 rounded-md cursor-pointer"
-              >
-                {aiTesting ? 'در حال تست اتصال...' : 'تست اتصال هوش مصنوعی'}
-              </button>
+
+            <div className="md:col-span-6">
+              <label className="block text-xs font-medium text-slate-700 mb-1">
+                نام دقیق مدل (AI_MODEL)
+              </label>
+              <input
+                type="text"
+                list={activeAiProvider === 'gemini' ? 'gemini-model-presets' : 'openai-model-presets'}
+                value={form.ai_model}
+                onChange={(e) => setForm({ ...form, ai_model: e.target.value })}
+                placeholder={
+                  activeAiProvider === 'gemini'
+                    ? 'gemini-helium'
+                    : 'مثلاً google/gemini-2.5-flash یا openai/gpt-4o-mini'
+                }
+                className="w-full px-3 py-2 text-sm font-mono-num border border-slate-300 rounded-md"
+                dir="ltr"
+              />
+              <datalist id="gemini-model-presets">
+                <option value="gemini-helium" />
+                <option value="gemini-3.5-flash-lite" />
+                <option value="gemini-2.5-flash" />
+              </datalist>
+              <datalist id="openai-model-presets">
+                <option value="google/gemini-2.5-flash" />
+                <option value="openai/gpt-4o-mini" />
+                <option value="gemini-2.5-flash" />
+                <option value="deepseek/deepseek-chat" />
+              </datalist>
             </div>
+          </div>
+
+          {activeAiProvider === 'openai_compatible' && (
+            <div className="grid grid-cols-1 md:grid-cols-12 gap-4 items-end pt-1">
+              <div className="md:col-span-7">
+                <label className="block text-xs font-medium text-slate-700 mb-1">
+                  نشانی Endpoint / Base URL (AI_BASE_URL)
+                </label>
+                <input
+                  type="url"
+                  value={form.ai_base_url}
+                  onChange={(e) => setForm({ ...form, ai_base_url: e.target.value })}
+                  placeholder="https://ai.liara.ir/api/v1/YOUR_WORKSPACE_ID"
+                  className="w-full px-3 py-2 text-sm font-mono-num border border-slate-300 rounded-md"
+                  dir="ltr"
+                />
+              </div>
+              <div className="md:col-span-5">
+                <label className="block text-xs font-medium text-slate-700 mb-1">
+                  کلید سرویس‌دهنده (AI_API_KEY — محرمانه / ذخیره صرفاً سمت سرور)
+                </label>
+                <input
+                  type="password"
+                  value={form.ai_api_key}
+                  onChange={(e) => setForm({ ...form, ai_api_key: e.target.value })}
+                  placeholder={
+                    aiStatus?.custom_env_key_configured
+                      ? 'از متغیر محیطی سرور (AI_API_KEY) خوانده می‌شود'
+                      : 'sk-... یا کلید سرویس لیارا AI'
+                  }
+                  className="w-full px-3 py-2 text-sm font-mono-num border border-slate-300 rounded-md"
+                  dir="ltr"
+                />
+              </div>
+            </div>
+          )}
+
+          {activeAiProvider === 'gemini' && (
+            <div className="text-[11px] text-slate-600 bg-slate-50 border border-slate-200 rounded px-3 py-2">
+              {aiStatus?.gemini_env_key_configured ? (
+                <span className="text-emerald-800">
+                  متغیر محیطی <span className="font-mono-num">GEMINI_API_KEY</span> روی سرور تنظیم شده است.
+                </span>
+              ) : (
+                <span className="text-amber-800">
+                  متغیر محیطی <span className="font-mono-num">GEMINI_API_KEY</span> روی سرور تعریف نشده است.
+                  برای حالت مستقیم آن را در متغیرهای محیطی سرور قرار دهید، یا ارائه‌دهنده بالا را روی «سرویس
+                  سازگار با OpenAI / لیارا AI» بگذارید.
+                </span>
+              )}
+            </div>
+          )}
+
+          <div className="flex flex-wrap items-center gap-3">
+            <button
+              type="button"
+              disabled={aiTesting}
+              onClick={handleTestAi}
+              className="px-4 py-2 text-xs font-semibold text-[#0F2942] bg-slate-100 hover:bg-slate-200 disabled:opacity-60 rounded-md cursor-pointer"
+            >
+              {aiTesting ? 'در حال تست اتصال هوش مصنوعی...' : 'تست اتصال هوش مصنوعی'}
+            </button>
+            <span className="text-[11px] text-slate-500">
+              تست اتصال با مقادیر فعلی فرم اجرا می‌شود (برای ماندگاری، دکمه «ذخیره تمام تنظیمات» را بزنید).
+            </span>
           </div>
 
           {aiTestResult && (
             <div
-              className={`p-3 rounded-md text-xs ${
+              className={`p-3 rounded-md text-xs space-y-1 border ${
                 aiTestResult.ok
-                  ? 'bg-emerald-50 text-emerald-800 border border-emerald-200'
-                  : 'bg-red-50 text-red-700 border border-red-200'
+                  ? 'bg-emerald-50 text-emerald-800 border-emerald-200'
+                  : 'bg-red-50 text-red-700 border-red-200'
               }`}
             >
-              {aiTestResult.text}
+              {!aiTestResult.ok && aiTestResult.error_code && (
+                <div className="font-bold">
+                  {AI_ERROR_CODE_LABELS_FA[aiTestResult.error_code] || aiTestResult.error_code}
+                  {aiTestResult.http_status ? ` (HTTP ${aiTestResult.http_status})` : ''}
+                  {aiTestResult.latency_ms !== undefined ? (
+                    <span className="font-mono-num font-normal mr-2">· {aiTestResult.latency_ms} ms</span>
+                  ) : null}
+                </div>
+              )}
+              <div>{aiTestResult.text}</div>
             </div>
           )}
         </div>

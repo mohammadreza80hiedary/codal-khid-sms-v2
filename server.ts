@@ -46,11 +46,12 @@ import {
 } from './server/services/codalService.ts';
 import {
   formatInternalAnnouncement,
+  getAiRuntimeStatus,
   getSummariesForSource,
-  isAiConfigured,
   startCodalBatchSummarization,
   summarizeCodalAnnouncement,
   testAiConnection,
+  validateAiBaseUrl,
 } from './server/services/aiService.ts';
 import {
   approveOutboxItem,
@@ -273,7 +274,8 @@ api.get('/dashboard/summary', (_req, res) => {
   const backups = listBackups();
   const latestBackup = backups[0] || null;
   const authState = getAuthBootstrapState();
-  const aiReady = isAiConfigured();
+  const aiStatus = getAiRuntimeStatus();
+  const aiReady = aiStatus.is_configured;
   const baleReady = isBaleConfigured();
   const smsReady = isSmsConfigured();
 
@@ -307,8 +309,10 @@ api.get('/dashboard/summary', (_req, res) => {
       label: 'پیکربندی موتور خلاصه‌سازی هوش مصنوعی',
       ok: aiReady,
       detail: aiReady
-        ? `مدل فعال: ${getSetting('ai_model') || 'gemini-helium'}`
-        : 'کلید GEMINI_API_KEY در تنظیمات سرور ثبت نشده است',
+        ? `${aiStatus.provider_label_fa} · مدل: ${aiStatus.model_name || 'پیش‌فرض'}`
+        : aiStatus.provider === 'gemini'
+        ? 'کلید GEMINI_API_KEY در تنظیمات سرور ثبت نشده است (یا ارائه‌دهنده را روی لیارا AI / OpenAI-Compatible تنظیم کنید)'
+        : 'تنظیمات AI_BASE_URL، AI_API_KEY و AI_MODEL کامل نیست',
     },
     {
       id: 'bale_channel',
@@ -372,8 +376,8 @@ api.get('/dashboard/summary', (_req, res) => {
       },
       ai: {
         status: aiReady ? 'connected' : 'needs_config',
-        label: aiReady ? 'متصل و آماده' : 'نیاز به تنظیم کلید سرور',
-        detail: `${summarizedCodal + formattedInternal} خلاصه تولیدشده (${getSetting('ai_model') || 'gemini-helium'})`,
+        label: aiReady ? `متصل و آماده (${aiStatus.provider_label_fa})` : 'نیاز به پیکربندی سرویس هوش مصنوعی',
+        detail: `${summarizedCodal + formattedInternal} خلاصه تولیدشده (${aiStatus.model_name || 'بدون مدل'})`,
       },
       bale: {
         status: baleReady ? 'connected' : 'needs_config',
@@ -1243,7 +1247,12 @@ api.post('/ai/summarize/codal/:id', async (req: AuthenticatedRequest, res) => {
     );
     res.json(summary);
   } catch (err) {
-    res.status(502).json({ detail: err instanceof Error ? err.message : 'خطا در خلاصه‌سازی هوشمند' });
+    const e = err as Error & { code?: string };
+    const statusCode = e.code === 'config_error' ? 400 : 502;
+    res.status(statusCode).json({
+      detail: e.message || 'خطا در خلاصه‌سازی هوشمند',
+      code: e.code || null,
+    });
   }
 });
 
@@ -1302,7 +1311,12 @@ api.post('/ai/format/internal/:id', async (req: AuthenticatedRequest, res) => {
     );
     res.json(summary);
   } catch (err) {
-    res.status(502).json({ detail: err instanceof Error ? err.message : 'خطا در قالب‌بندی هوشمند' });
+    const e = err as Error & { code?: string };
+    const statusCode = e.code === 'config_error' ? 400 : 502;
+    res.status(statusCode).json({
+      detail: e.message || 'خطا در قالب‌بندی هوشمند',
+      code: e.code || null,
+    });
   }
 });
 
@@ -1312,8 +1326,26 @@ api.get('/ai/summaries/:sourceType/:sourceId', (req, res) => {
   res.json(data);
 });
 
-api.post('/ai/test-connection', async (_req, res) => {
-  const result = await testAiConnection();
+api.post('/ai/test-connection', async (req: AuthenticatedRequest, res) => {
+  const { ai_provider, ai_base_url, ai_api_key, ai_model } = (req.body || {}) as {
+    ai_provider?: string;
+    ai_base_url?: string;
+    ai_api_key?: string;
+    ai_model?: string;
+  };
+  const result = await testAiConnection({
+    ai_provider: ai_provider !== undefined ? String(ai_provider) : undefined,
+    ai_base_url: ai_base_url !== undefined ? String(ai_base_url) : undefined,
+    ai_api_key: ai_api_key !== undefined ? String(ai_api_key) : undefined,
+    ai_model: ai_model !== undefined ? String(ai_model) : undefined,
+  });
+  writeAuditLog(
+    req.adminActor || 'admin',
+    'ai_connection_tested',
+    result.ok
+      ? `تست اتصال هوش مصنوعی موفق بود (${result.provider} / ${result.model_name} · ${result.latency_ms}ms)`
+      : `تست اتصال هوش مصنوعی ناموفق بود [${result.error_code}]: ${result.error_fa || 'خطا'}`
+  );
   res.json(result);
 });
 
@@ -1722,9 +1754,11 @@ api.post('/dispatch/test-sms', async (req: AuthenticatedRequest, res) => {
 
 // ==================== SETTINGS, SMS PANEL GROUPS & BACKUPS ====================
 api.get('/settings', (_req, res) => {
+  const aiStatus = getAiRuntimeStatus();
   res.json({
     settings: getMaskedSettings(),
-    ai_server_key_configured: isAiConfigured(),
+    ai_server_key_configured: aiStatus.is_configured,
+    ai_status: aiStatus,
     codal_cache: getCodalCacheStats(),
     codal_network: getCodalNetworkInfo(),
     auth_state: getAuthBootstrapState(),
@@ -1739,6 +1773,9 @@ api.put('/settings', (req: AuthenticatedRequest, res) => {
   }
 
   const allowedKeys = new Set([
+    'ai_provider',
+    'ai_base_url',
+    'ai_api_key',
     'ai_model',
     'bale_bot_token',
     'bale_channel_id',
@@ -1753,6 +1790,31 @@ api.put('/settings', (req: AuthenticatedRequest, res) => {
     'codal_proxy_url',
     'codal_timeout_ms',
   ]);
+
+  // Validate AI provider & Base URL fields before saving
+  if (updates.ai_provider !== undefined) {
+    const rawProv = String(updates.ai_provider ?? '').trim();
+    if (rawProv && rawProv !== 'gemini' && rawProv !== 'openai_compatible') {
+      res.status(400).json({
+        detail: 'ارائه‌دهنده هوش مصنوعی نامعتبر است. مقادیر مجاز: gemini یا openai_compatible.',
+      });
+      return;
+    }
+  }
+
+  if (updates.ai_base_url !== undefined) {
+    const rawBaseUrl = String(updates.ai_base_url ?? '').trim();
+    if (rawBaseUrl) {
+      try {
+        validateAiBaseUrl(rawBaseUrl);
+      } catch (err) {
+        res.status(400).json({
+          detail: err instanceof Error ? err.message : 'نشانی Base URL سرویس هوش مصنوعی نامعتبر است.',
+        });
+        return;
+      }
+    }
+  }
 
   // Validate Codal network fields before saving
   if (updates.codal_proxy_url !== undefined) {
@@ -1777,6 +1839,9 @@ api.put('/settings', (req: AuthenticatedRequest, res) => {
     if (SECRET_SETTING_KEYS.has(k) && strVal.includes('•')) {
       continue;
     }
+    if (k === 'ai_base_url' && strVal) {
+      strVal = validateAiBaseUrl(strVal);
+    }
     if (k === 'codal_timeout_ms') {
       const n = Number(strVal);
       if (!Number.isFinite(n) || n < 5000 || n > 60000) {
@@ -1796,9 +1861,12 @@ api.put('/settings', (req: AuthenticatedRequest, res) => {
     'settings_updated',
     `به‌روزرسانی تنظیمات: ${changedKeys.join(', ') || 'بدون تغییر'}`
   );
+  const aiStatus = getAiRuntimeStatus();
   res.json({
     ok: true,
     settings: getMaskedSettings(),
+    ai_server_key_configured: aiStatus.is_configured,
+    ai_status: aiStatus,
     codal_network: getCodalNetworkInfo(),
   });
 });

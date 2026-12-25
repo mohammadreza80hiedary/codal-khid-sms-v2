@@ -26,6 +26,65 @@ export class ApiError extends Error {
   }
 }
 
+function isHtmlPayload(text: string, contentType?: string | null): boolean {
+  if (contentType && /text\/html|application\/xhtml\+xml/i.test(contentType)) {
+    return true;
+  }
+  const trimmed = text.trim();
+  return /^<!doctype\s+html\b|^<html\b|<\/html>|<head\b|<body\b|<title\b/i.test(trimmed);
+}
+
+export function sanitizeApiErrorMessage(
+  rawText: string,
+  status: number,
+  contentType?: string | null
+): string {
+  const trimmed = (rawText || '').trim();
+  const isHtml = isHtmlPayload(trimmed, contentType);
+
+  if (isHtml || !trimmed) {
+    if (status === 502) {
+      return 'خطای درگاه سرور (۵۰۲ — Bad Gateway): سرور برنامه موقتاً در دسترس نیست یا در حال راه‌اندازی مجدد است. لطفاً چند لحظه دیگر مجدداً تلاش کنید.';
+    }
+    if (status === 503) {
+      return 'سرویس موقتاً در دسترس نیست (۵۰۳ — Service Unavailable). لطفاً دقایقی دیگر تلاش کنید.';
+    }
+    if (status === 504) {
+      return 'زمان پاسخ‌گویی سرور به پایان رسید (۵۰۴ — Gateway Timeout). ممکن است درخواست زمان‌بر شده باشد؛ لطفاً وضعیت را مجدداً بررسی کنید.';
+    }
+    if (status === 500) {
+      return 'خطای داخلی سرور رخ داد (کد ۵۰۰). لطفاً گزارش‌های سرور را بررسی کرده یا مجدداً تلاش کنید.';
+    }
+    if (status === 413) {
+      return 'حجم فایل یا داده ارسالی بیش از حد مجاز سرور است (کد ۴۱۳).';
+    }
+    if (status === 429) {
+      return 'تعداد درخواست‌ها بیش از حد مجاز است (کد ۴۲۹). لطفاً لحظاتی صبر کرده و دوباره تلاش کنید.';
+    }
+    if (status === 404) {
+      return 'مسیر درخواستی روی سرور یافت نشد (کد ۴۰۴).';
+    }
+    if (status === 401) {
+      return 'نشست کاربری معتبر نیست یا منقضی شده است. لطفاً مجدداً وارد شوید.';
+    }
+    if (status === 403) {
+      return 'دسترسی به این بخش مجاز نیست (کد ۴۰۳).';
+    }
+    return `پاسخ نامعتبر از سرور یا درگاه شبکه دریافت شد (کد ${status || 'نامشخص'}). لطفاً از فعال بودن سرویس اطمینان حاصل کنید.`;
+  }
+
+  // Strip any accidental HTML tags and clamp length so UI error boxes stay clean
+  const plain = trimmed
+    .replace(/<[^>]*>/g, ' ')
+    .replace(/\s+/g, ' ')
+    .trim();
+
+  if (!plain) {
+    return `خطا در ارتباط با سرور (کد ${status})`;
+  }
+  return plain.length > 420 ? `${plain.slice(0, 420)}…` : plain;
+}
+
 export async function apiRequest<T>(
   path: string,
   options: {
@@ -46,34 +105,56 @@ export async function apiRequest<T>(
     bodyPayload = JSON.stringify(options.body);
   }
 
-  const res = await fetch(`/api${path}`, {
-    method: options.method || 'GET',
-    headers,
-    body: bodyPayload,
-  });
+  let res: Response;
+  try {
+    res = await fetch(`/api${path}`, {
+      method: options.method || 'GET',
+      headers,
+      body: bodyPayload,
+    });
+  } catch {
+    throw new ApiError(
+      'عدم امکان برقراری ارتباط با سرور. اتصال اینترنت یا وضعیت فعال بودن سرویس را بررسی کنید.',
+      0
+    );
+  }
 
   if (res.status === 401 && path !== '/auth/login' && path !== '/auth/setup') {
     authToken = null;
     if (onUnauthorizedCb) onUnauthorizedCb();
   }
 
+  const contentType = res.headers.get('content-type');
   const text = await res.text();
-  let parsed: Record<string, unknown> = {};
-  try {
-    parsed = text ? (JSON.parse(text) as Record<string, unknown>) : {};
-  } catch {
-    parsed = { detail: text };
+  let parsed: Record<string, unknown> | null = null;
+  if (text && !isHtmlPayload(text, contentType)) {
+    try {
+      parsed = JSON.parse(text) as Record<string, unknown>;
+    } catch {
+      parsed = null;
+    }
   }
 
   if (!res.ok) {
+    const rawDetail =
+      parsed && typeof parsed.detail === 'string' && parsed.detail.trim()
+        ? parsed.detail
+        : text;
     throw new ApiError(
-      String(parsed.detail || `خطا در ارتباط با سرور (کد ${res.status})`),
+      sanitizeApiErrorMessage(rawDetail, res.status, contentType),
       res.status,
-      parsed.code ? String(parsed.code) : null
+      parsed?.code ? String(parsed.code) : null
     );
   }
 
-  return parsed as T;
+  if (text && parsed === null) {
+    throw new ApiError(
+      'پاسخ غیرمنتظره (HTML به‌جای JSON) از سرور دریافت شد. لطفاً از اجرای صحیح بک‌اند اطمینان حاصل کنید.',
+      res.status
+    );
+  }
+
+  return (parsed ?? {}) as T;
 }
 
 export async function downloadAuthenticatedFile(path: string, fallbackFilename: string): Promise<void> {
@@ -81,17 +162,29 @@ export async function downloadAuthenticatedFile(path: string, fallbackFilename: 
   if (authToken) {
     headers.Authorization = `Bearer ${authToken}`;
   }
-  const res = await fetch(`/api${path}`, { headers });
-  if (!res.ok) {
-    let msg = `خطا در دانلود فایل (کد ${res.status})`;
-    try {
-      const data = (await res.json()) as { detail?: string };
-      if (data.detail) msg = data.detail;
-    } catch {
-      // ignore
-    }
-    throw new Error(msg);
+
+  let res: Response;
+  try {
+    res = await fetch(`/api${path}`, { headers });
+  } catch {
+    throw new Error('عدم امکان برقراری ارتباط با سرور برای دانلود فایل.');
   }
+
+  if (!res.ok) {
+    const contentType = res.headers.get('content-type');
+    const text = await res.text();
+    let rawDetail = text;
+    if (text && !isHtmlPayload(text, contentType)) {
+      try {
+        const data = JSON.parse(text) as { detail?: string };
+        if (data.detail) rawDetail = data.detail;
+      } catch {
+        // fallback to sanitized message
+      }
+    }
+    throw new Error(sanitizeApiErrorMessage(rawDetail, res.status, contentType));
+  }
+
   const blob = await res.blob();
   const url = URL.createObjectURL(blob);
   const a = document.createElement('a');

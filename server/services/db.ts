@@ -30,7 +30,10 @@ db.exec('PRAGMA foreign_keys = ON;');
 db.exec('PRAGMA busy_timeout = 5000;');
 
 const SETTING_ENV_FALLBACKS: Record<string, string> = {
-  ai_model: 'GEMINI_MODEL',
+  ai_provider: 'AI_PROVIDER',
+  ai_base_url: 'AI_BASE_URL',
+  ai_api_key: 'AI_API_KEY',
+  ai_model: 'AI_MODEL',
   bale_bot_token: 'BALE_BOT_TOKEN',
   bale_channel_id: 'BALE_CHANNEL_ID',
   sms_provider: 'SMS_PROVIDER',
@@ -45,6 +48,7 @@ const SETTING_ENV_FALLBACKS: Record<string, string> = {
 };
 
 export const SECRET_SETTING_KEYS = new Set([
+  'ai_api_key',
   'bale_bot_token',
   'sms_api_key',
   'sms_password',
@@ -53,7 +57,10 @@ export const SECRET_SETTING_KEYS = new Set([
 ]);
 
 const DEFAULT_SETTINGS: Array<{ key: string; value: string; is_secret: number }> = [
-  { key: 'ai_model', value: 'gemini-helium', is_secret: 0 },
+  { key: 'ai_provider', value: '', is_secret: 0 },
+  { key: 'ai_base_url', value: '', is_secret: 0 },
+  { key: 'ai_api_key', value: '', is_secret: 1 },
+  { key: 'ai_model', value: '', is_secret: 0 },
   { key: 'bale_bot_token', value: '', is_secret: 1 },
   { key: 'bale_channel_id', value: '', is_secret: 0 },
   { key: 'sms_provider', value: 'kavenegar', is_secret: 0 },
