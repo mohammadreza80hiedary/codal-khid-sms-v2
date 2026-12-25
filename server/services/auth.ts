@@ -16,20 +16,24 @@ const WEAK_PLACEHOLDER_SECRETS = new Set([
   'my_jwt_secret',
 ]);
 
-function resolveJwtSecret(): string {
+let cachedJwtSecret: string | null = null;
+
+function getJwtSecret(): string {
+  if (cachedJwtSecret) return cachedJwtSecret;
   const envSecret = (process.env.JWT_SECRET || '').trim();
   if (envSecret.length > 0) {
-    return envSecret;
+    cachedJwtSecret = envSecret;
+    return cachedJwtSecret;
   }
   if (process.env.NODE_ENV === 'production') {
     throw new Error(
       'FATAL: متغیر محیطی JWT_SECRET در حالت تولید (NODE_ENV=production) الزامی است و باید حداقل ۳۲ کاراکتر تصادفی باشد.'
     );
   }
-  return crypto.randomBytes(32).toString('hex');
+  cachedJwtSecret = crypto.randomBytes(32).toString('hex');
+  return cachedJwtSecret;
 }
 
-const JWT_SECRET = resolveJwtSecret();
 const JWT_EXPIRES_IN = '12h';
 
 let envPasswordHashCache: { raw: string; hash: string } | null = null;
@@ -123,7 +127,7 @@ export function verifyAdminPassword(candidate: string): boolean {
 }
 
 export function issueAdminToken(): { token: string; expires_in: string } {
-  const token = jwt.sign({ sub: 'admin', role: 'admin' }, JWT_SECRET, {
+  const token = jwt.sign({ sub: 'admin', role: 'admin' }, getJwtSecret(), {
     expiresIn: JWT_EXPIRES_IN,
   });
   return { token, expires_in: JWT_EXPIRES_IN };
@@ -141,7 +145,7 @@ export function requireAdminAuth(req: AuthenticatedRequest, res: Response, next:
   }
   const token = authHeader.slice(7).trim();
   try {
-    const decoded = jwt.verify(token, JWT_SECRET) as { sub?: string; role?: string };
+    const decoded = jwt.verify(token, getJwtSecret()) as { sub?: string; role?: string };
     if (decoded.role !== 'admin') {
       res.status(403).json({ detail: 'سطح دسترسی نامعتبر است.' });
       return;

@@ -1,17 +1,4 @@
 {
   "platform": "docker",
-  "port": 3000,
-  "disks": [
-    {
-      "name": "data",
-      "mountTo": "/data"
-    }
-  ],
-  "healthCheck": {
-    "command": "CMD node -e \"fetch('http://127.0.0.1:3000/api/health').then(r=>process.exit(r.ok?0:1)).catch(()=>process.exit(1))\"",
-    "interval": 30,
-    "timeout": 10,
-    "retries": 3,
-    "startPeriod": 15
-  }
+  "port": 3000
 }

@@ -1,6 +1,6 @@
 # syntax=docker/dockerfile:1
 
-# ==================== Stage 1: Build Frontend & Dependencies ====================
+# ==================== Stage 1: Build Frontend & Prune DevDeps ====================
 FROM node:22-bookworm-slim AS builder
 
 WORKDIR /app
