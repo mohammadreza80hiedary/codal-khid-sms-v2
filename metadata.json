@@ -1,0 +1,8 @@
+{
+  "name": "سامانه پایش کدال و اطلاع‌رسانی توسعه خوزستان",
+  "description": "سامانه جامع پایش اطلاعیه‌های کدال، خلاصه‌سازی هوشمند بدون تحلیل و اطلاع‌رسانی سهامداران شرکت سرمایه‌گذاری توسعه خوزستان",
+  "requestFramePermissions": [],
+  "majorCapabilities": [
+    "MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"
+  ]
+}
