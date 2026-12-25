@@ -4,13 +4,66 @@ import jwt from 'jsonwebtoken';
 import type { Request, Response, NextFunction } from 'express';
 import { getSetting, setSetting, writeAuditLog } from './db.ts';
 
-const JWT_SECRET = process.env.JWT_SECRET || crypto.randomBytes(32).toString('hex');
+const WEAK_PLACEHOLDER_SECRETS = new Set([
+  'admin@1234',
+  'admin',
+  '123456',
+  '12345678',
+  'password',
+  'change_me',
+  'change_me_strong_password',
+  'change_me_to_a_64_char_random_hex_secret',
+  'my_jwt_secret',
+]);
+
+function resolveJwtSecret(): string {
+  const envSecret = (process.env.JWT_SECRET || '').trim();
+  if (envSecret.length > 0) {
+    return envSecret;
+  }
+  if (process.env.NODE_ENV === 'production') {
+    throw new Error(
+      'FATAL: متغیر محیطی JWT_SECRET در حالت تولید (NODE_ENV=production) الزامی است و باید حداقل ۳۲ کاراکتر تصادفی باشد.'
+    );
+  }
+  return crypto.randomBytes(32).toString('hex');
+}
+
+const JWT_SECRET = resolveJwtSecret();
 const JWT_EXPIRES_IN = '12h';
 
 let envPasswordHashCache: { raw: string; hash: string } | null = null;
 
 function getEnvAdminPassword(): string {
   return (process.env.ADMIN_PASSWORD || '').trim();
+}
+
+export function assertProductionSecurityConfig(): void {
+  if (process.env.NODE_ENV !== 'production') return;
+
+  const jwtSecret = (process.env.JWT_SECRET || '').trim();
+  if (jwtSecret.length < 32 || WEAK_PLACEHOLDER_SECRETS.has(jwtSecret.toLowerCase())) {
+    throw new Error(
+      'FATAL: در محیط تولید، JWT_SECRET باید حداقل ۳۲ کاراکتر تصادفی و غیرتکراری باشد (مثال: openssl rand -hex 32).'
+    );
+  }
+
+  const envPass = getEnvAdminPassword();
+  const claimedHash = getSetting('admin_password_hash');
+
+  if (!envPass && !claimedHash) {
+    throw new Error(
+      'FATAL: در محیط تولید (NODE_ENV=production)، تنظیم ADMIN_PASSWORD قوی (حداقل ۸ کاراکتر) در متغیرهای محیطی الزامی است.'
+    );
+  }
+
+  if (envPass) {
+    if (envPass.length < 8 || WEAK_PLACEHOLDER_SECRETS.has(envPass.toLowerCase())) {
+      throw new Error(
+        'FATAL: مقدار ADMIN_PASSWORD در محیط تولید ضعیف یا پیش‌فرض است. لطفاً رمز عبوری با حداقل ۸ کاراکتر غیرقابل‌حدس تنظیم کنید.'
+      );
+    }
+  }
 }
 
 export function getAuthBootstrapState(): {

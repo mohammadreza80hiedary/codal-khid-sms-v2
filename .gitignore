@@ -1,8 +1,27 @@
+# Dependencies & build outputs
 node_modules/
 build/
 dist/
 coverage/
-.DS_Store
-*.log
-.env*
+
+# Environment files & secrets
+.env
+.env.*
 !.env.example
+
+# Persistent runtime data, SQLite databases, Codal cache & backups
+data/
+backups/
+*.db
+*.db-shm
+*.db-wal
+*.sqlite
+*.sqlite3
+*.sqlite-*
+
+# Logs, OS & workspace metadata
+*.log
+npm-debug.log*
+.DS_Store
+Thumbs.db
+.aistudio/

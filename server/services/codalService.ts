@@ -9,7 +9,7 @@ import { HttpsProxyAgent } from 'https-proxy-agent';
 import { SocksProxyAgent } from 'socks-proxy-agent';
 import * as cheerio from 'cheerio';
 import { extractText } from 'unpdf';
-import { CODAL_FILES_DIR, DATA_DIR, db, getSetting, writeAuditLog } from './db.ts';
+import { CODAL_FILES_DIR, DATA_DIR, db, getRawDbSetting, writeAuditLog } from './db.ts';
 import { assertSafeExternalUrl } from './auth.ts';
 import {
   addDaysToJalali,
@@ -65,8 +65,37 @@ export type CodalErrorCategory =
   | 'malformed_response'
   | 'network_error';
 
+export type CodalDiagnosticCode =
+  | 'ok'
+  | 'geo_or_waf_block'
+  | 'timeout'
+  | 'network_error'
+  | 'parse_error'
+  | 'upstream_error';
+
+export type CodalExecutionEnv = 'liara_cloud' | 'cloud_sandbox' | 'local_server';
+
+export function toCanonicalDiagnosticCode(category: CodalErrorCategory | 'ok'): CodalDiagnosticCode {
+  switch (category) {
+    case 'ok':
+      return 'ok';
+    case 'waf_or_forbidden':
+      return 'geo_or_waf_block';
+    case 'geo_blocked_or_timeout':
+      return 'timeout';
+    case 'malformed_response':
+      return 'parse_error';
+    case 'server_error':
+    case 'rate_limited':
+      return 'upstream_error';
+    default:
+      return 'network_error';
+  }
+}
+
 export interface CodalDiagnosticResult {
   ok: boolean;
+  diagnostic_code: CodalDiagnosticCode;
   category: CodalErrorCategory | 'ok';
   category_label_fa: string;
   http_status: number | null;
@@ -76,7 +105,7 @@ export interface CodalDiagnosticResult {
   tcp_reachable: boolean | null;
   proxy_used: string | null;
   proxy_source: 'override' | 'settings' | 'env' | 'none';
-  execution_environment: 'cloud_sandbox' | 'local_server';
+  execution_environment: CodalExecutionEnv;
   sanitized_headers: Record<string, string>;
   response_snippet: string | null;
   letters_sample_count: number | null;
@@ -127,8 +156,12 @@ export class CodalFetchError extends Error {
   }
 }
 
-export function detectExecutionEnvironment(): 'cloud_sandbox' | 'local_server' {
+export function detectExecutionEnvironment(): CodalExecutionEnv {
   const appUrl = (process.env.APP_URL || '').toLowerCase();
+  const liaraUrl = (process.env.LIARA_URL || '').toLowerCase();
+  if (process.env.LIARA_APP_NAME || liaraUrl || appUrl.includes('.liara.run')) {
+    return 'liara_cloud';
+  }
   if (
     process.env.K_SERVICE ||
     process.env.CLOUD_RUN_JOB ||
@@ -204,13 +237,13 @@ export function resolveCodalNetworkConfig(
   proxyUrl: string;
   proxySource: 'override' | 'settings' | 'env' | 'none';
   timeoutMs: number;
-  executionEnvironment: 'cloud_sandbox' | 'local_server';
+  executionEnvironment: CodalExecutionEnv;
 } {
   let proxyUrl = '';
   let proxySource: 'override' | 'settings' | 'env' | 'none' = 'none';
 
   const cleanOverride = String(overrideProxy || '').trim();
-  const dbProxy = getSetting('codal_proxy_url').trim();
+  const dbProxy = getRawDbSetting('codal_proxy_url').trim();
   const envProxy = (process.env.CODAL_PROXY_URL || '').trim();
 
   if (cleanOverride && !cleanOverride.includes('•')) {
@@ -226,7 +259,7 @@ export function resolveCodalNetworkConfig(
 
   const rawTimeout =
     overrideTimeoutMs ??
-    Number(getSetting('codal_timeout_ms') || process.env.CODAL_TIMEOUT_MS || 20000);
+    Number(getRawDbSetting('codal_timeout_ms') || process.env.CODAL_TIMEOUT_MS || 20000);
   const timeoutMs = Number.isFinite(rawTimeout)
     ? Math.min(60000, Math.max(5000, Math.round(rawTimeout)))
     : 20000;
@@ -240,7 +273,7 @@ export function resolveCodalNetworkConfig(
 }
 
 export function getCodalNetworkInfo(): {
-  execution_environment: 'cloud_sandbox' | 'local_server';
+  execution_environment: CodalExecutionEnv;
   env_proxy_configured: boolean;
   env_proxy_masked: string | null;
   effective_proxy_source: 'override' | 'settings' | 'env' | 'none';
@@ -257,7 +290,7 @@ export function getCodalNetworkInfo(): {
     effectiveMasked = maskProxyUrl(cfg.proxyUrl);
     timeoutMs = cfg.timeoutMs;
   } catch {
-    effectiveMasked = maskProxyUrl(getSetting('codal_proxy_url') || envProxy);
+    effectiveMasked = maskProxyUrl(getRawDbSetting('codal_proxy_url') || envProxy);
   }
   return {
     execution_environment: detectExecutionEnvironment(),
@@ -328,12 +361,15 @@ function buildAbsoluteCodalUrl(urlPart: string | null | undefined): string {
   return `https://codal.ir/${trimmed}`;
 }
 
-function buildGeoBlockHintFa(env: 'cloud_sandbox' | 'local_server', hasProxy: boolean): string {
+function buildGeoBlockHintFa(env: CodalExecutionEnv, hasProxy: boolean): string {
   if (hasProxy) {
-    return 'ارتباط از طریق پروکسی تنظیم‌شده با مهلت زمانی (Timeout) مواجه شد. اطمینان حاصل کنید سرور پروکسی روشن است، آی‌پی ایرانی دارد و به دامنه search.codal.ir دسترسی دارد.';
+    return 'ارتباط از طریق پروکسی تنظیم‌شده با مهلت زمانی (Timeout) مواجه شد. اطمینان حاصل کنید سرور پروکسی روشن است، آی‌پی ایرانی مجاز دارد و به دامنه search.codal.ir دسترسی دارد.';
+  }
+  if (env === 'liara_cloud') {
+    return 'آی‌پی خروجی فعلی سرور لیارا توسط فایروال کدال محدود یا مسدود شده است. یک پروکسی ایرانی مجاز (CODAL_PROXY_URL) در تنظیمات برنامه یا پنل لیارا وارد کنید، یا از یک کارگر محلی همگام‌سازی کدال با آی‌پی ایران استفاده نمایید.';
   }
   if (env === 'cloud_sandbox') {
-    return 'سرور فعلی در محیط ابری/خارج از ایران (AI Studio / Cloud) قرار دارد و سامانه کدال بسته‌های شبکه از آی‌پی‌های غیرایرانی را بدون پاسخ مسدود (Drop) می‌کند. برای دریافت زنده، یا برنامه را روی سیستم محلی با آی‌پی ایران اجرا کنید (npm run dev / npm start)، یا یک پروکسی ایرانی (HTTP/SOCKS5) در تنظیمات «اتصال کدال» یا متغیر CODAL_PROXY_URL وارد نمایید.';
+    return 'سرور فعلی در محیط ابری/خارج از ایران (AI Studio / Cloud) قرار دارد و سامانه کدال بسته‌های شبکه از آی‌پی‌های غیرایرانی را بدون پاسخ مسدود (Drop) می‌کند. برای دریافت زنده، یا برنامه را روی سیستم محلی / سرور ایران اجرا کنید، یا یک پروکسی ایرانی (HTTP/SOCKS5) در تنظیمات «اتصال کدال» یا متغیر CODAL_PROXY_URL وارد نمایید.';
   }
   return 'سرور کدال در مهلت مقرر پاسخ نداد (Timeout). در صورت استفاده از VPN یا سرور خارج از ایران، آن را خاموش کنید یا یک پروکسی با آی‌پی ایران در تنظیمات وارد نمایید؛ همچنین از پایداری اینترنت و در دسترس بودن codal.ir اطمینان حاصل کنید.';
 }
@@ -480,7 +516,7 @@ function classifyNetworkException(
   err: unknown,
   proxyUrl: string,
   timeoutMs: number,
-  env: 'cloud_sandbox' | 'local_server'
+  env: CodalExecutionEnv
 ): CodalFetchError {
   if (err instanceof CodalFetchError) return err;
 
@@ -579,7 +615,7 @@ function classifyHttpStatusFailure(
   status: number,
   headers: Record<string, string>,
   bodyText: string,
-  env: 'cloud_sandbox' | 'local_server',
+  env: CodalExecutionEnv,
   hasProxy: boolean
 ): CodalFetchError {
   const snippet = sanitizeSnippet(bodyText);
@@ -621,8 +657,8 @@ function classifyHttpStatusFailure(
       sanitizedHeaders: headers,
       responseSnippet: snippet,
       rootCauseHintFa:
-        env === 'cloud_sandbox' && !hasProxy
-          ? 'فایروال کدال دسترسی آی‌پی‌های غیرایرانی/ابری را مسدود کرده است. سامانه را روی سرور محلی با آی‌پی ایران اجرا کنید یا پروکسی ایرانی تنظیم نمایید.'
+        (env === 'cloud_sandbox' || env === 'liara_cloud') && !hasProxy
+          ? buildGeoBlockHintFa(env, false)
           : 'فایروال کدال درخواست را مسدود کرده است (WAF/403). از آی‌پی ایرانی مطمئن شوید و در صورت استفاده از VPN آن را غیرفعال کنید.',
       isSystemicNetworkBlock: status === 403,
     });
@@ -779,6 +815,7 @@ export async function testCodalConnection(options?: {
   } catch (err) {
     return {
       ok: false,
+      diagnostic_code: toCanonicalDiagnosticCode('proxy_error'),
       category: 'proxy_error',
       category_label_fa: CATEGORY_LABELS_FA.proxy_error,
       http_status: null,
@@ -815,6 +852,7 @@ export async function testCodalConnection(options?: {
       const code = (dnsErr as NodeJS.ErrnoException)?.code || 'DNS_ERROR';
       return {
         ok: false,
+        diagnostic_code: toCanonicalDiagnosticCode('dns_error'),
         category: 'dns_error',
         category_label_fa: CATEGORY_LABELS_FA.dns_error,
         http_status: null,
@@ -841,6 +879,7 @@ export async function testCodalConnection(options?: {
     if (!tcpReachable) {
       return {
         ok: false,
+        diagnostic_code: 'geo_or_waf_block',
         category: 'geo_blocked_or_timeout',
         category_label_fa: CATEGORY_LABELS_FA.geo_blocked_or_timeout,
         http_status: null,
@@ -893,6 +932,7 @@ export async function testCodalConnection(options?: {
     if (looksLikeWafChallenge(res.status, res.headers, bodyText)) {
       return {
         ok: false,
+        diagnostic_code: 'geo_or_waf_block',
         category: 'waf_or_forbidden',
         category_label_fa: CATEGORY_LABELS_FA.waf_or_forbidden,
         http_status: res.status,
@@ -917,6 +957,7 @@ export async function testCodalConnection(options?: {
     } catch {
       return {
         ok: false,
+        diagnostic_code: 'parse_error',
         category: 'malformed_response',
         category_label_fa: CATEGORY_LABELS_FA.malformed_response,
         http_status: res.status,
@@ -939,6 +980,7 @@ export async function testCodalConnection(options?: {
     if (!parsed || !Array.isArray(parsed.Letters)) {
       return {
         ok: false,
+        diagnostic_code: 'parse_error',
         category: 'malformed_response',
         category_label_fa: CATEGORY_LABELS_FA.malformed_response,
         http_status: res.status,
@@ -960,6 +1002,7 @@ export async function testCodalConnection(options?: {
 
     return {
       ok: true,
+      diagnostic_code: 'ok',
       category: 'ok',
       category_label_fa: CATEGORY_LABELS_FA.ok,
       http_status: res.status,
@@ -983,6 +1026,7 @@ export async function testCodalConnection(options?: {
         : classifyNetworkException(err, cfg.proxyUrl, cfg.timeoutMs, env);
     return {
       ok: false,
+      diagnostic_code: toCanonicalDiagnosticCode(classified.category),
       category: classified.category,
       category_label_fa: classified.categoryLabelFa,
       http_status: classified.httpStatus,

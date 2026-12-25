@@ -37,7 +37,7 @@ interface SmsPanelGroup {
 }
 
 interface CodalNetworkInfo {
-  execution_environment: 'cloud_sandbox' | 'local_server';
+  execution_environment: 'liara_cloud' | 'cloud_sandbox' | 'local_server';
   env_proxy_configured: boolean;
   env_proxy_masked: string | null;
   effective_proxy_source: 'override' | 'settings' | 'env' | 'none';
@@ -47,6 +47,7 @@ interface CodalNetworkInfo {
 
 interface CodalDiagnosticResult {
   ok: boolean;
+  diagnostic_code?: string;
   category: string;
   category_label_fa: string;
   http_status: number | null;
@@ -366,7 +367,9 @@ export default function SettingsPage() {
               <span className="text-xs text-slate-600">
                 محیط اجرا:{' '}
                 <strong className="text-slate-900">
-                  {codalNetwork.execution_environment === 'cloud_sandbox'
+                  {codalNetwork.execution_environment === 'liara_cloud'
+                    ? 'سرور ابری لیارا (Liara)'
+                    : codalNetwork.execution_environment === 'cloud_sandbox'
                     ? 'سرور ابری (نیازمند پروکسی ایرانی یا اجرای محلی)'
                     : 'سرور محلی'}
                 </strong>
@@ -448,6 +451,7 @@ export default function SettingsPage() {
             >
               <div className="font-bold">
                 {codalTestResult.category_label_fa}
+                {codalTestResult.diagnostic_code ? ` [${codalTestResult.diagnostic_code}]` : ''}
                 {codalTestResult.http_status ? ` (HTTP ${codalTestResult.http_status})` : ''} ·{' '}
                 <span className="font-mono-num">{codalTestResult.latency_ms} ms</span>
               </div>

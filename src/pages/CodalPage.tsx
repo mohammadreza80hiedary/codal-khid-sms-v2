@@ -82,6 +82,7 @@ interface SyncRun {
 
 interface CodalDiagnosticResult {
   ok: boolean;
+  diagnostic_code?: 'ok' | 'geo_or_waf_block' | 'timeout' | 'network_error' | 'parse_error' | 'upstream_error';
   category: string;
   category_label_fa: string;
   http_status: number | null;
@@ -91,7 +92,7 @@ interface CodalDiagnosticResult {
   tcp_reachable: boolean | null;
   proxy_used: string | null;
   proxy_source: 'override' | 'settings' | 'env' | 'none';
-  execution_environment: 'cloud_sandbox' | 'local_server';
+  execution_environment: 'liara_cloud' | 'cloud_sandbox' | 'local_server';
   sanitized_headers: Record<string, string>;
   response_snippet: string | null;
   letters_sample_count: number | null;
@@ -522,6 +523,10 @@ export default function CodalPage({ onOpenWorkbench }: CodalPageProps) {
 
           <div className="flex flex-wrap items-center gap-x-4 gap-y-1 text-[11px] text-slate-600 tabular-nums border-t border-slate-200/70 pt-2">
             <span>
+              کد تشخیص:{' '}
+              <strong className="font-mono-num">{diagResult.diagnostic_code || diagResult.category}</strong>
+            </span>
+            <span>
               وضعیت HTTP: <strong className="font-mono-num">{diagResult.http_status ?? 'بدون پاسخ'}</strong>
             </span>
             <span>
@@ -538,7 +543,9 @@ export default function CodalPage({ onOpenWorkbench }: CodalPageProps) {
             <span>
               محیط اجرا:{' '}
               <strong>
-                {diagResult.execution_environment === 'cloud_sandbox'
+                {diagResult.execution_environment === 'liara_cloud'
+                  ? 'سرور ابری لیارا (Liara)'
+                  : diagResult.execution_environment === 'cloud_sandbox'
                   ? 'سرور ابری (خارج از ایران)'
                   : 'سرور محلی'}
               </strong>

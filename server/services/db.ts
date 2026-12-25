@@ -4,10 +4,21 @@ import path from 'node:path';
 import { ZipArchive } from 'archiver';
 import { getNowJalaliDateTime, isoToJalaliDateTime } from './persian.ts';
 
-export const DATA_DIR = path.resolve(process.cwd(), 'data');
+function resolvePersistentDataDir(): string {
+  const configured = (process.env.DATA_DIR || '').trim();
+  if (configured) {
+    return path.resolve(configured);
+  }
+  if (process.env.NODE_ENV === 'production' && fs.existsSync('/data')) {
+    return '/data';
+  }
+  return path.resolve(process.cwd(), 'data');
+}
+
+export const DATA_DIR = resolvePersistentDataDir();
 export const DB_PATH = path.join(DATA_DIR, 'app.db');
 export const CODAL_FILES_DIR = path.join(DATA_DIR, 'codal_files');
-export const BACKUPS_DIR = path.resolve(process.cwd(), 'backups');
+export const BACKUPS_DIR = path.join(DATA_DIR, 'backups');
 
 fs.mkdirSync(DATA_DIR, { recursive: true });
 fs.mkdirSync(CODAL_FILES_DIR, { recursive: true });
@@ -17,6 +28,21 @@ export const db = new DatabaseSync(DB_PATH);
 db.exec('PRAGMA journal_mode = WAL;');
 db.exec('PRAGMA foreign_keys = ON;');
 db.exec('PRAGMA busy_timeout = 5000;');
+
+const SETTING_ENV_FALLBACKS: Record<string, string> = {
+  ai_model: 'GEMINI_MODEL',
+  bale_bot_token: 'BALE_BOT_TOKEN',
+  bale_channel_id: 'BALE_CHANNEL_ID',
+  sms_provider: 'SMS_PROVIDER',
+  sms_api_key: 'SMS_API_KEY',
+  sms_username: 'SMS_USERNAME',
+  sms_password: 'SMS_PASSWORD',
+  sms_sender_number: 'SMS_SENDER_NUMBER',
+  sms_api_url: 'SMS_API_URL',
+  sms_group_api_url: 'SMS_GROUP_API_URL',
+  codal_proxy_url: 'CODAL_PROXY_URL',
+  codal_timeout_ms: 'CODAL_TIMEOUT_MS',
+};
 
 export const SECRET_SETTING_KEYS = new Set([
   'bale_bot_token',
@@ -308,11 +334,26 @@ export function writeAuditLog(actor: string, action: string, details: string): v
   ).run(actor, action, details, new Date().toISOString());
 }
 
-export function getSetting(key: string): string {
+export function getRawDbSetting(key: string): string {
   const row = db.prepare('SELECT value FROM app_settings WHERE key = ?').get(key) as
     | { value: string }
     | undefined;
   return row?.value ?? '';
+}
+
+export function getSetting(key: string): string {
+  const dbVal = getRawDbSetting(key);
+  if (dbVal.trim().length > 0) {
+    return dbVal;
+  }
+  const envKey = SETTING_ENV_FALLBACKS[key];
+  if (envKey) {
+    const envVal = (process.env[envKey] || '').trim();
+    if (envVal.length > 0) {
+      return envVal;
+    }
+  }
+  return dbVal;
 }
 
 export function setSetting(key: string, value: string, isSecret?: boolean): void {
@@ -348,14 +389,28 @@ export function getMaskedSettings(): Array<{
   }>;
   return rows.map((r) => {
     const isSecret = Boolean(r.is_secret) || SECRET_SETTING_KEYS.has(r.key);
+    const effective = getSetting(r.key);
     return {
       key: r.key,
-      value: isSecret ? maskSecret(r.value) : r.value,
+      value: isSecret ? maskSecret(effective) : effective,
       is_secret: isSecret,
-      is_configured: Boolean(r.value && r.value.trim().length > 0),
+      is_configured: Boolean(effective && effective.trim().length > 0),
       updated_at: r.updated_at,
     };
   });
+}
+
+export function checkDatabaseHealth(): { ok: boolean; persistent_mount: boolean } {
+  try {
+    db.prepare('SELECT 1 as ok').get();
+    fs.accessSync(DATA_DIR, fs.constants.W_OK);
+    return {
+      ok: true,
+      persistent_mount: DATA_DIR === '/data' || Boolean(process.env.DATA_DIR),
+    };
+  } catch {
+    return { ok: false, persistent_mount: false };
+  }
 }
 
 function getDirSizeBytes(dirPath: string): { bytes: number; fileCount: number } {
@@ -396,12 +451,27 @@ export interface BackupEntry {
   created_at_jalali: string;
 }
 
+function scrubSecretsInBackupFile(backupDbPath: string): void {
+  const copyDb = new DatabaseSync(backupDbPath);
+  try {
+    copyDb.prepare('UPDATE app_settings SET value = ? WHERE is_secret = 1').run('');
+    copyDb.prepare('DELETE FROM app_settings WHERE key = ?').run('admin_password_hash');
+  } finally {
+    copyDb.close();
+  }
+}
+
 export async function createSqliteBackup(actor: string): Promise<BackupEntry> {
   const filename = `backup_${formatBackupTimestamp()}.db`;
   const destPath = path.join(BACKUPS_DIR, filename);
   await sqliteBackup(db, destPath);
+  scrubSecretsInBackupFile(destPath);
   const stat = fs.statSync(destPath);
-  writeAuditLog(actor, 'backup_created', `بکاپ آنلاین پایگاه داده ایجاد شد: ${filename}`);
+  writeAuditLog(
+    actor,
+    'backup_created',
+    `بکاپ آنلاین پایگاه داده (پاک‌سازی‌شده از کلیدهای محرمانه) ایجاد شد: ${filename}`
+  );
   const createdAt = stat.mtime.toISOString();
   return {
     filename,
